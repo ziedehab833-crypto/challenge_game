@@ -1,124 +1,22 @@
-const express = require("express");
-const http = require("http");
-const { Server } = require("socket.io");
-const fs = require("fs");
-const path = require("path");
-
-const app = express();
-const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: "*" } });
-const PORT = process.env.PORT || 3000;
-
-app.use(express.static(path.join(__dirname, "public")));
-app.get("/api/questions", (_req, res) => res.sendFile(path.join(__dirname, "questions.json")));
-app.get("/health", (_req, res) => res.json({ ok: true }));
-
-let questionBank = [];
-try {
-  const raw = JSON.parse(fs.readFileSync(path.join(__dirname, "questions.json"), "utf8"));
-  questionBank = Array.isArray(raw.questions) ? raw.questions : [];
-} catch (e) {
-  console.error("تعذر قراءة questions.json:", e.message);
-}
-const rooms = new Map();
-
-function makeCode() {
-  let code;
-  do { code = String(Math.floor(100000 + Math.random() * 900000)); }
-  while (rooms.has(code));
-  return code;
-}
-function publicRoom(room) {
-  return {
-    code: room.code,
-    players: room.players.map(p => ({ name: p.name, connected: p.connected })),
-    turn: room.turn,
-    round: room.round,
-    phase: room.phase,
-    currentQuestion: room.currentQuestion,
-    lastAnswer: room.lastAnswer
-  };
-}
-function sendRoom(room) {
-  io.to(room.code).emit("room:update", publicRoom(room));
-}
-function errorTo(socket, message) {
-  socket.emit("game:error", message);
-}
-
-io.on("connection", socket => {
-  socket.on("room:create", ({ name } = {}) => {
-    name = String(name || "").trim().slice(0, 24);
-    if (!name) return errorTo(socket, "اكتب اسمك الأول.");
-    const code = makeCode();
-    const room = {
-      code, players: [{ id: socket.id, name, connected: true }],
-      turn: 0, round: 1, phase: "waiting", currentQuestion: null, lastAnswer: null
-    };
-    rooms.set(code, room);
-    socket.join(code);
-    socket.data.roomCode = code;
-    socket.emit("room:joined", { code, playerIndex: 0 });
-    sendRoom(room);
-  });
-
-  socket.on("room:join", ({ code, name } = {}) => {
-    code = String(code || "").trim();
-    name = String(name || "").trim().slice(0, 24);
-    const room = rooms.get(code);
-    if (!name) return errorTo(socket, "اكتب اسمك الأول.");
-    if (!room) return errorTo(socket, "كود الغرفة غير صحيح أو الغرفة انتهت.");
-    if (room.players.length >= 2) return errorTo(socket, "الغرفة مكتملة بالفعل.");
-    room.players.push({ id: socket.id, name, connected: true });
-    room.phase = "choosing";
-    socket.join(code);
-    socket.data.roomCode = code;
-    socket.emit("room:joined", { code, playerIndex: 1 });
-    sendRoom(room);
-  });
-
-  socket.on("game:choose", ({ number } = {}) => {
-    const room = rooms.get(socket.data.roomCode);
-    if (!room || room.phase !== "choosing") return errorTo(socket, "اللعبة مش جاهزة لاختيار سؤال.");
-    const playerIndex = room.players.findIndex(p => p.id === socket.id);
-    if (playerIndex !== room.turn) return errorTo(socket, "الدور مش دورك في اختيار السؤال.");
-    const n = Number(number);
-    const question = questionBank.find(q => Number(q.number) === n);
-    if (!question) return errorTo(socket, "رقم السؤال غير موجود.");
-    room.currentQuestion = question;
-    room.lastAnswer = null;
-    room.phase = "answering";
-    sendRoom(room);
-  });
-
-  socket.on("game:answer", ({ answer } = {}) => {
-    const room = rooms.get(socket.data.roomCode);
-    if (!room || room.phase !== "answering") return errorTo(socket, "مفيش سؤال مفتوح للإجابة.");
-    const playerIndex = room.players.findIndex(p => p.id === socket.id);
-    if (playerIndex === room.turn) return errorTo(socket, "اللاعب الآخر هو اللي يجاوب.");
-    answer = String(answer || "").trim().slice(0, 1000);
-    if (!answer) return errorTo(socket, "اكتب الإجابة الأول.");
-    room.lastAnswer = { player: room.players[playerIndex].name, text: answer };
-    room.turn = room.turn === 0 ? 1 : 0;
-    room.round += 1;
-    room.currentQuestion = null;
-    room.phase = "choosing";
-    sendRoom(room);
-  });
-
-  socket.on("disconnect", () => {
-    const code = socket.data.roomCode;
-    const room = rooms.get(code);
-    if (!room) return;
-    const player = room.players.find(p => p.id === socket.id);
-    if (player) player.connected = false;
-    sendRoom(room);
-    // Keep room temporarily so a dropped connection doesn't immediately erase it.
-    setTimeout(() => {
-      const current = rooms.get(code);
-      if (current && current.players.some(p => !p.connected)) rooms.delete(code);
-    }, 10 * 60 * 1000);
-  });
+const express=require("express"),http=require("http"),fs=require("fs"),path=require("path");
+const {Server}=require("socket.io");
+const app=express(),server=http.createServer(app),io=new Server(server),PORT=process.env.PORT||3000;
+app.use(express.static(path.join(__dirname,"public")));
+app.get("/api/questions",(_req,res)=>res.sendFile(path.join(__dirname,"questions.json")));
+app.get("/health",(_req,res)=>res.json({ok:true}));
+let questions=[];try{questions=JSON.parse(fs.readFileSync(path.join(__dirname,"questions.json"),"utf8")).questions||[]}catch(e){console.error(e)}
+const rooms=new Map();
+function makeCode(){let c;do{c=String(Math.floor(100000+Math.random()*900000))}while(rooms.has(c));return c}
+function view(r){return{code:r.code,players:r.players.map(p=>({name:p.name,connected:p.connected})),turn:r.turn,phase:r.phase,currentQuestion:r.currentQuestion,usedNumbers:[...r.usedNumbers],lastAnswer:r.lastAnswer}}
+function update(r){io.to(r.code).emit("room:update",view(r))}
+function fail(s,m){s.emit("game:error",m)}
+io.on("connection",s=>{
+ s.on("room:create",({name}={})=>{name=String(name||"").trim().slice(0,24);if(!name)return fail(s,"اكتب اسمك الأول.");let code=makeCode(),r={code,players:[{id:s.id,name,connected:true}],turn:0,phase:"waiting",currentQuestion:null,usedNumbers:new Set(),lastAnswer:null};rooms.set(code,r);s.join(code);s.data.roomCode=code;s.emit("room:joined",{code,playerIndex:0});update(r)});
+ s.on("room:join",({code,name}={})=>{code=String(code||"").trim();name=String(name||"").trim().slice(0,24);let r=rooms.get(code);if(!name)return fail(s,"اكتب اسمك الأول.");if(!r)return fail(s,"الكود غير صحيح أو الغرفة انتهت.");if(r.players.length>=2)return fail(s,"الغرفة مكتملة.");r.players.push({id:s.id,name,connected:true});r.phase="choosing";s.join(code);s.data.roomCode=code;s.emit("room:joined",{code,playerIndex:1});update(r)});
+ const get=()=>rooms.get(s.data.roomCode),idx=r=>r?r.players.findIndex(p=>p.id===s.id):-1;
+ s.on("game:choose",({number}={})=>{let r=get();if(!r||r.phase!=="choosing"||r.players.length!==2)return fail(s,"الغرفة مش جاهزة.");if(idx(r)!==r.turn)return fail(s,"مش دورك تختار.");let n=Number(number),q=questions.find(x=>Number(x.number)===n);if(!q)return fail(s,"رقم السؤال غير موجود.");if(r.usedNumbers.has(n))return fail(s,"السؤال اتسأل قبل كده.");r.usedNumbers.add(n);r.currentQuestion={...q,custom:false};r.phase="answering";update(r)});
+ s.on("game:customQuestion",({question}={})=>{let r=get();if(!r||r.phase!=="choosing"||r.players.length!==2)return fail(s,"الغرفة مش جاهزة.");if(idx(r)!==r.turn)return fail(s,"مش دورك تكتب السؤال.");question=String(question||"").trim().slice(0,500);if(question.length<3)return fail(s,"اكتب سؤال واضح.");r.currentQuestion={number:null,emoji:"✍️",question,custom:true};r.phase="answering";update(r)});
+ s.on("game:answer",({answer}={})=>{let r=get();if(!r||r.phase!=="answering")return fail(s,"مفيش سؤال مفتوح.");let i=idx(r);if(i<0||i===r.turn)return fail(s,"اللاعب الآخر هو اللي يجاوب.");answer=String(answer||"").trim().slice(0,1000);if(!answer)return fail(s,"اكتب الإجابة.");r.lastAnswer={player:r.players[i].name,text:answer};r.turn=1-r.turn;r.currentQuestion=null;r.phase="choosing";update(r)});
+ s.on("disconnect",()=>{let r=get();if(!r)return;let p=r.players.find(x=>x.id===s.id);if(p)p.connected=false;update(r);let c=r.code;setTimeout(()=>{let x=rooms.get(c);if(x&&x.players.some(p=>!p.connected))rooms.delete(c)},600000)});
 });
-
-server.listen(PORT, () => console.log(`Challenge game running on port ${PORT}`));
+server.listen(PORT,()=>console.log("Challenge game on "+PORT));
