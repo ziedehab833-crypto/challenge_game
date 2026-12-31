@@ -1,87 +1,18 @@
-const socket = io();
-const $ = id => document.getElementById(id);
-let myIndex = null;
-let roomState = null;
-let toastTimer;
-
-function toast(message) {
-  $("toast").textContent = message;
-  $("toast").classList.add("show");
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $("toast").classList.remove("show"), 3000);
-}
-function playerName() { return $("playerName").value.trim(); }
-function showGame(code) {
-  $("lobby").classList.add("hidden");
-  $("game").classList.remove("hidden");
-  $("codeText").textContent = code;
-}
-$("createBtn").onclick = () => {
-  if (!playerName()) return toast("اكتب اسمك الأول.");
-  socket.emit("room:create", { name: playerName() });
-};
-$("joinBtn").onclick = () => {
-  if (!playerName()) return toast("اكتب اسمك الأول.");
-  socket.emit("room:join", { code: $("roomCode").value.trim(), name: playerName() });
-};
-$("copyBtn").onclick = async () => {
-  try { await navigator.clipboard.writeText($("codeText").textContent); toast("تم نسخ كود الغرفة."); }
-  catch { toast("انسخ الكود يدويًا."); }
-};
-$("chooseBtn").onclick = () => {
-  const number = Number($("questionNumber").value);
-  if (!Number.isInteger(number) || number < 1 || number > Number($("questionNumber").max)) return toast("اكتب رقم سؤال صحيح.");
-  socket.emit("game:choose", { number });
-};
-$("answerBtn").onclick = () => {
-  const answer = $("answerText").value.trim();
-  if (!answer) return toast("اكتب إجابتك الأول.");
-  socket.emit("game:answer", { answer });
-  $("answerText").value = "";
-};
-
-socket.on("room:joined", ({ code, playerIndex }) => {
-  myIndex = playerIndex;
-  showGame(code);
+const socket=io(),$=id=>document.getElementById(id);let myIndex=null,questions=[],timer;
+function toast(m){$("toast").textContent=m;$("toast").classList.add("show");clearTimeout(timer);timer=setTimeout(()=>$("toast").classList.remove("show"),3000)}
+function player(){return $("playerName").value.trim()}
+$("createBtn").onclick=()=>{if(!player())return toast("اكتب اسمك.");socket.emit("room:create",{name:player()})};
+$("joinBtn").onclick=()=>{if(!player())return toast("اكتب اسمك.");socket.emit("room:join",{name:player(),code:$("roomCode").value.trim()})};
+$("copyBtn").onclick=async()=>{try{await navigator.clipboard.writeText($("codeText").textContent);toast("تم نسخ الكود")}catch{toast("انسخ الكود يدويًا")}};
+$("customBtn").onclick=()=>{let question=$("customQuestion").value.trim();if(question.length<3)return toast("اكتب سؤال واضح.");socket.emit("game:customQuestion",{question});$("customQuestion").value=""};
+$("answerBtn").onclick=()=>{let answer=$("answerText").value.trim();if(!answer)return toast("اكتب الإجابة.");socket.emit("game:answer",{answer});$("answerText").value=""};
+socket.on("room:joined",d=>{myIndex=d.playerIndex;$("lobby").classList.add("hidden");$("game").classList.remove("hidden");$("codeText").textContent=d.code});
+socket.on("game:error",toast);
+socket.on("room:update",r=>{ $("players").innerHTML="";r.players.forEach((p,i)=>{let d=document.createElement("div");d.className="player"+(i===r.turn&&r.players.length===2?" active":"");let b=document.createElement("b");b.textContent=p.name+(i===myIndex?" (أنت)":"");let small=document.createElement("small");small.textContent=p.connected?(i===r.turn?"عليه الدور":"ينتظر دوره"):"غير متصل";d.append(b,small);$("players").append(d)});
+$("lastAnswer").classList.toggle("hidden",!r.lastAnswer);if(r.lastAnswer)$("lastAnswer").textContent="آخر إجابة من "+r.lastAnswer.player+": "+r.lastAnswer.text;
+if(r.players.length<2){$("status").textContent="ابعت كود الغرفة لصاحبك."; $("chooseArea").classList.add("hidden");$("answerArea").classList.add("hidden");return}
+let chooser=myIndex===r.turn;
+if(r.phase==="answering"&&r.currentQuestion){$("status").textContent=chooser?"السؤال ظاهر للطرفين، مستني الإجابة.":"دورك تجاوب."; $("chooseArea").classList.add("hidden");$("answerArea").classList.remove("hidden");$("answerForm").classList.toggle("hidden",chooser);$("questionKind").textContent=r.currentQuestion.custom?"✍️ سؤال خاص":"السؤال رقم "+r.currentQuestion.number;$("questionEmoji").textContent=r.currentQuestion.emoji||"❔";$("questionText").textContent=r.currentQuestion.question}
+else{$("status").textContent=chooser?"دورك تختار رقم أو تكتب سؤال خاص.":"مستني اللاعب اللي عليه الدور."; $("chooseArea").classList.toggle("hidden",!chooser);$("answerArea").classList.add("hidden");let grid=$("numberGrid");grid.innerHTML="";questions.forEach(q=>{let b=document.createElement("button");b.textContent=q.number;b.disabled=(r.usedNumbers||[]).includes(q.number);if(b.disabled)b.className="used";b.onclick=()=>socket.emit("game:choose",{number:q.number});grid.append(b)})}
 });
-socket.on("game:error", toast);
-socket.on("room:update", state => {
-  roomState = state;
-  $("players").innerHTML = "";
-  state.players.forEach((p, i) => {
-    const div = document.createElement("div");
-    div.className = "player" + (i === state.turn && state.players.length === 2 ? " active" : "");
-    const name = document.createElement("strong");
-    name.textContent = p.name + (i === myIndex ? " (أنت)" : "");
-    const detail = document.createElement("small");
-    detail.textContent = p.connected ? (i === state.turn ? "دوره يختار السؤال" : "ينتظر دوره") : "غير متصل";
-    div.append(name, detail);
-    $("players").append(div);
-  });
-  $("lastAnswer").classList.toggle("hidden", !state.lastAnswer);
-  if (state.lastAnswer) $("lastAnswer").textContent = `إجابة ${state.lastAnswer.player}: ${state.lastAnswer.text}`;
-  const ready = state.players.length === 2;
-  if (!ready) {
-    $("status").textContent = "تم إنشاء الغرفة. ابعت الكود لصاحبك وانتظر دخوله.";
-    $("chooseArea").classList.add("hidden");
-    $("answerArea").classList.add("hidden");
-    return;
-  }
-  const isChooser = myIndex === state.turn;
-  if (state.phase === "answering" && state.currentQuestion) {
-    $("status").textContent = isChooser ? "السؤال اتحدد. مستني صاحبك يجاوب." : "دورك تجاوب على السؤال.";
-    $("chooseArea").classList.add("hidden");
-    $("answerArea").classList.toggle("hidden", isChooser);
-    $("questionEmoji").textContent = state.currentQuestion.emoji || "❔";
-    $("questionText").textContent = `${state.currentQuestion.number} - ${state.currentQuestion.question}`;
-  } else {
-    $("status").textContent = isChooser ? "دورك تختار رقم السؤال." : "مستني اللاعب اللي عليه الدور يختار السؤال.";
-    $("chooseArea").classList.toggle("hidden", !isChooser);
-    $("answerArea").classList.add("hidden");
-  }
-});
-fetch("/api/questions").then(r => r.json()).then(data => {
-  const total = data.questions.length;
-  $("totalQuestions").textContent = total;
-  $("questionNumber").max = total;
-}).catch(() => toast("تعذر تحميل ملف الأسئلة."));
+fetch("/api/questions").then(r=>r.json()).then(d=>questions=d.questions||[]).catch(()=>toast("تعذر تحميل الأسئلة"));
